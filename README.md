@@ -102,20 +102,13 @@ Nine of the 16 commands work fully or partly. Status comes from running each one
 | `init [dir]` | Creates the `.git` folder, HEAD and config | `works` |
 
 
-
-
-
-
-
-
 Bash command used to make the wyag file into an executable.
 [Run immediately after writing the wyag file]
 ```bash
 chmod +x wyag
 ```
 
-# Modules and Commands
-## Modules
+# Modules
 
 | Module name    | Purpose                                                                        | Documentation                                                            |
 | -------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
@@ -130,21 +123,3 @@ chmod +x wyag
 | `re`           | Module to handle regular expressions.                                          | [re-docs](https://docs.python.org/3/library/re.html)                     |
 | `sys`          | Module to access cmd.                                                          | [sys-docs](https://docs.python.org/3/library/sys.html)                   |
 | `zlib`         | Module to help compress files.                                                 | [zlib-docs](https://docs.python.org/3/library/zlib.html)                 |
-## Commands
-To work with command-line arguments we are using python parsing library `argparse`. 
-
-We built a conditional block in our main function that directs the flow using the bridge functions based on commands called.
-These bridge functions are nothing but the command name prefixed by `cmd_` which take in parsed arguments as their unique parameter, and are responsible for processing and validating them before executing the actual command.
-# Init
-The first command in Git both chronologically and logically is `git init`, so in our custom-git we start with `wyag init`.
-## Repository object
-A git repository is made of 2 things: a "work tree", where the files meant to be in version control live, and a "git directory", where Git stores its own data. 
-
-In most cases, the work-tree is a regular directory and the git directory is a child directory of the work tree, called `.git`.
-```files
-worktree/
-	.git/
-```
-
-So our repository object holds 2 paths: the worktree and the gitdir.
-
