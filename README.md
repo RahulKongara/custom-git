@@ -87,6 +87,7 @@ The index is a binary file, `.git/index`, with one entry per tracked file. It is
 | Header            | 12 bytes | Signature `DIRC`, version, entry count                         |
 | Entry, fixed part | 62 bytes | Timestamps, device, inode, mode, owner, size, SHA-1, flags     |
 | Entry, name       | Varies   | UTF-8 path and a null byte, padded so entries align to 8 bytes |
+
 The timestamps let `status` skip unchanged files: it re-hashes a file only when its time differ from the entry.
 ### Ignore rules
 `gitignore_read()` load two kinds of rules into a `GitIgnore` object:
