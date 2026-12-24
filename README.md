@@ -99,7 +99,8 @@ Nine of the 16 commands work fully or partly. Status comes from running each one
 
 | Command      | What it does                               | Status  |
 | ------------ | ------------------------------------------ | ------- |
-| `init [dir]` | Creates the `.git` folder, HEAD and config | `Works` |
+| `init [dir]` | Creates the `.git` folder, HEAD and config | `works` |
+
 
 
 
