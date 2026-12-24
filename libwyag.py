@@ -84,6 +84,10 @@ argsp.add_argument("path", nargs="+", help="Files to add")
 argsp = argsubparsers.add_parser("commit", help="Record changes to the repository.")
 argsp.add_argument("-m", metavar="message", dest="message", help="Message to associate with this commit.")
 
+# repack commands
+argsp = argsubparsers.add_parser("repack", help="Pack loose objects into a packfile, with deltas.")
+
+argsp.add_argument("-d", dest="delete", action="store_true", help="Delete the loose objects once they're packed")
 
 # Wrapper commands
 def cmd_init(args):
@@ -221,7 +225,27 @@ def cmd_commit(args):
         with open(repo_file(repo, "HEAD"), "w") as fd:
             fd.write("\n")
     
-
+def cmd_repack(args):
+    repo = repo_find()
+    shas = objects_loose(repo)
+    
+    if not shas:
+        print("Nothing to pack.")
+        return
+    
+    path, ndeltas = pack_write(repo, shas)
+    print(f"Packed {len(shas)} objects ({ndeltas} as deltas) in {os.path.basename(path)}")
+    
+    if args.delete:
+        for sha in shas:
+            path = repo_file(repo, "objects", sha[0:2], sha[2:])
+            # Git makes loose objects read-only, and windows refuses to delete read-only files
+            os.chmod(path, 0o666)
+            os.remove(path)
+            try:
+                os.rmdir(os.path.dirname(path)) # Only if it's empty now.
+            except OSError:
+                pass
 
 
 def main(argv=sys.argv[1:]):
@@ -257,6 +281,12 @@ def main(argv=sys.argv[1:]):
             cmd_status(args)
         case "tag":
             cmd_tag(args)
+        case "repack":
+            cmd_repack(args)
+        case "diff":
+            cmd_diff(args)
+        case "merge-file":
+            cmd_merge_file(args)
         case "_":
             print("Bad command.")
             
@@ -454,7 +484,9 @@ def repo_create(path):
         config = repo_default_config()
         config.write(f)
     return repo
-        
+     
+
+# Config functions   
 def repo_default_config():
     ret = configparser.ConfigParser()
     ret.add_section("core")
@@ -637,45 +669,49 @@ def index_read(repo):
         # And we add this entry to our list.
         entries.appen(GitIndexEntry(ctime=(ctime_s, ctime_ns), mtime=(mtime_s, mtime_ns), dev=dev, ino=ino, mode_type=mode_type, mode_perms=mode_perms, uid=uid, gid=gid, fsize=fsize, sha=sha, flag_assume_valid=flag_assume_valid, flag_stage=flag_stage, name=name))
     return GitIndex(version=version, entries=entries)
+     
+def object_read_raw(repo, sha):
+    """Read object sha from Git repository repo, from a loose file or from a packfile. Return (fmt, data), or None if there's no such object."""
+    path = repo_file(repo, "objects", sha[0:2], sha[2:])
+    if path and os.path.isfile(path):
+        with open(path, "rb") as f:
+            raw = zlib.decompress(f.read())
+            
+            # Read object type
+            x = raw.find(b' ')
+            fmt = raw[0:x]
+            
+            # read and validate object size
+            y = raw.find(b'\x00', x)
+            size = int(raw[x:y].decode("ascii"))
+            if size != len(raw) - y - 1:
+                raise Exception(f"Malformed object {sha}: bad length")
+            
+            return fmt, raw[y+1:]
+    return pack_find(repo, sha)
         
 def object_read(repo, sha):
     """Read object sha from Fit repository repo.
     Return a GitObject whose exact type depends on the object."""
     
-    path = repo_file(repo, "objects", sha[0:2], sha[2:])
-    
-    if not os.path.isfile(path):
+    raw = object_read_raw(repo, sha)
+    if raw == None:
         return None
+    fmt, data = raw
     
-    with open(path, "rb") as f:
-        raw = zlib.decompress(f.read()) 
-        
-        # Read object file type
-        x = raw.find(b' ')
-        fmt = raw[0:x]
-        
-        # Read and validate object size 
-        y = raw.find(b'\x00', x)
-        size = int(raw[x:y].decode("ascii"))
-        if size != len(raw) - y - 1:
-            raise Exception(f"Malformed object {sha}: bad length")
-        
-        # Pick Constructor
-        match fmt:
-            case b'commit':
-                c = GitCommit
-            case b'tree':
-                c = GitTree
-            case b'tag':
-                c = GitTag
-            case b'blob':
-                c = GitBlob
-            case _:
-                raise Exception(f"Unkown type {fmt.decode('ascii')} for object {sha}")
-        
-        # Call constructor and return object
-        return c(raw[y+1:])
+    # Pick constructor
+    match fmt:
+        case b'commit': c=GitCommit
+        case b'tree': c=GitTree
+        case b'tag': c=GitTag
+        case b'blob': c=GitBlob
+        case _:
+            raise Exception(f"Unknown type {fmt.decode('ascii')} for object {sha}")
 
+    # Call constructor and return object
+    return c(data)
+    
+    
 def object_write(obj, repo=None):
     # Serialize object data
     data = obj.serialize()
@@ -726,7 +762,13 @@ def object_resolve(repo, name):
                 if f.startswith(rem):
                     # Notice a string startswith() itself, so this works for full hashes.
                     candidates.append(prefix + f)
-    
+        
+        # Packed objects
+        for idx, pack in pack_list(repo):
+            for packed in pack_index_read(idx):
+                if packed.startswith(name) and packed not in candidates:
+                    candidates.append(packed)
+        
     # Try for references.                    
     as_tag = ref_resolve(repo, "refs/tags/" + name)
     if as_tag: # DId we find a tag?
@@ -836,6 +878,7 @@ def kvlm_parse(raw, start=0, dct=None):
     
     return kvlm_parse(raw, start=end+1, dct=dct)
 
+
 def kvlm_serialize(kvlm):
     ret = b''
     # Output fields
@@ -884,7 +927,7 @@ def tree_parse(raw):
     max = len(raw)
     ret = list()
     while pos < max:
-        pas, data = tree_parse_one(raw, pos)
+        pos, data = tree_parse_one(raw, pos)
         ret.append(data)
 
     return ret
@@ -1340,3 +1383,378 @@ def tag_create(repo, name, ref, create_tag_object=False):
 def ref_create(repo, ref_name, sha):
     with open(repo_file(repo, "refs/" + ref_name), 'w') as fp:
         fp.write(sha+"\n")
+        
+
+def pack_list(repo):
+    """Return (index path, pack path) for every packfile of repo."""
+    ret = list()
+    packdir = repo_dir(repo, "objects", "pack")
+    if packdir:
+        for name in sorted(os.listdir(packdir)):
+            if name.endswith(".idx"):
+                ret.append((os.path.join(packdir, name), os.path.join(packdir, name[:-4] + ".pack")))
+    return ret
+
+def pack_index_read(path):
+    """Read a pack index (version 2). Return a dict {sha: offset}."""
+    with open(path, "rb") as f:
+        data = f.read()
+    
+    if data[:8] != b"\xfftOc\x00\x00\x00\x02":
+        raise Exception(f"Unsupported pack index {path}: only version 2 is supported")
+    
+    # The fanout table has 256 entries, and the last one is the total number of objects.
+    count = int.from_bytes(data[8+255*4:8+256*4], "big")
+    
+    # After it come tables with one entry per object, sorted by SHA: the SHAs, their CRC32s (chich we don't need), then their offsets.
+    sha_table = 8 + 256*4
+    off_table = sha_table + count * 20 + count * 4
+    big_table = off_table + count * 4 # 8-byte offsets, for huge packs
+    
+    ret = dict()
+    for i in range(count):
+        sha = data[sha_table+i*20:sha_table+(i+1)*20].hex()
+        offset = int.from_bytes(data[off_table+i*4:off_table+(i+1)*4], "big")
+        if offset & 0x80000000:
+            # The top bit means this isn't an offset, ut the position of the real, 8-byte offset in big_table.
+            j = offset & 0x7fffffff
+            offset = int.from_bytes(data[big_table+j*8:big_table+(j+1)*8], "big")
+        ret[sha] = offset
+    return ret
+
+
+def delta_size_read(delta, pos):
+    """Read a base-128 number from delta, starting at pos. Return the number and the position after it."""
+    size = 0
+    shift = 0
+    while True:
+        c = delta[pos]
+        pos += 1
+        size |= (c & 0x7f) << shift
+        shift += 7
+        if not c & 0x80:
+            return size, pos
+    
+def delta_apply(base, delta):
+    """Rebuild an object from its base and a delta."""
+    src_size, pos = delta_size_read(delta, 0)
+    dst_size, pos = delta_size_read(delta, pos)
+    
+    if src_size != len(base):
+        raise Exception("Bad delta: the base has the wrong size")
+    
+    ret = bytearray()
+    while pos < len(delta):
+        op = delta[pos]
+        pos += 1
+        
+        if op & 0x80:
+            # Copy from base. The 4 low bits say which of the 4 offset bytes are present, the next 3 bits which of the 3 size bytes.
+            offset = 0
+            size = 0
+            for i in range(4):
+                if op & (1 << i):
+                    offset |= delta[pos] << (8 * i)
+                    pos += 1
+                    
+            for i in range(3):
+                if op & (0x10 << i):
+                    size |= delta[pos] << (8 * i)
+                    pos += 1
+            if size == 0:
+                size = 0x10000
+            ret += base[offset:offset+size]
+        elif op:
+            # Insert: the next `op` bytes go to the output as they are.
+            ret += delta[pos:pos+op]
+            pos += op
+        else:
+            raise Exception("Bad delta: opcode 0 is reserved")
+    
+    if len(ret) != dst_size:
+        raise Exception("Bad delta: the result has the wrong size")
+    return bytes(ret)
+
+def pack_inflate(f, size):
+    """Decompress the zlib stream that starts at the current position of f."""
+    d = zlib.decompressobj()
+    ret = bytearray()
+    while not d.eof:
+        chunk = f.read(4096)
+        if not chunk:
+            raise Exception("Truncated packfile")
+        ret += d.decompress(chunk)
+    if len(ret) != size:
+        raise Exception("Malformed packed object: bad length")
+    return bytes(ret)
+
+def pack_object_read(repo, path, offset):
+    """Read the object at offset in the packfile at path. Return (fmt, data), after applying any deltas."""
+    
+    with open(path, "rb") as f:
+        f.seek(offset)
+        
+        # The header holds the object's type (3 bits) and its size, which is spread over as many bytes as needed.
+        c = f.read(1)[0]
+        kind = (c >> 4) & 7
+        size = c & 0x0f
+        shift = 4
+        while c & 0x80:
+            c =f.read(1)[0]
+            size |= (c & 0x7f) << shift
+            shift += 7
+        
+        match kind:
+            case 1: return b'commit', pack_inflate(f, size)
+            case 2: return b'tree', pack_inflate(f, size)
+            case 3: return b'blob', pack_inflate(f, size)
+            case 4: return b'tag', pack_inflate(f, size)
+            case 6:
+                # OFS_DELTA: the base is earlier in the same pack, and we're told how many bytes back it is.
+                c = f.read(1)[0]
+                distance = c & 0x7f
+                while c & 0x80:
+                    c = f.read(1)[0]
+                    distance = ((distance +1 ) << 7) | (c & 0x7f)
+                fmt, base = pack_object_read(repo, path, offset - distance)
+            case 7:
+                # REF_DELTA: the base is named by its SHA, and can be anywhere in the repository.
+                sha = f.read(20).hex()
+                raw = object_read_raw(repo, sha)
+                if raw == None:
+                    raise Exception(f"Missing delta base {sha}")
+                fmt, base = raw
+            
+            case _:
+                raise Exception(f"Unknown type {kind} in packfile {path}")
+            
+        return fmt, delta_apply(base, pack_inflate(f, size))
+        
+def pack_find(repo, sha):
+    """Look for sha in all packfiles. Return (fmt, data), or None.
+    We read the whole index every time, which is slow on big repositories, but simple."""
+    for idx, pack in pack_list(repo):
+        offset = pack_index_read(idx).get(sha)
+        if offset != None:
+            return pack_object_read(repo, pack, offset)
+    return None
+    
+def delta_size_write(n):
+    """The reverse of delta_size_read."""
+    ret = b''
+    while True:
+        b = n & 0x7f
+        n >>= 7
+        if n:
+            ret += bytes([b | 0x80])
+        else:
+            return ret + bytes([b])
+
+def delta_copy_write(offset, size):
+    """A copy instruction: only the non-zero bytes of offset and size are written, and the opcode says which one they are."""
+    op = 0x80
+    args = b''
+    for i in range(4):
+        b = (offset >> (8 * i)) & 0xff
+        if b:
+            op |= 1 << i
+            args += bytes([b])
+    for i in range(3):
+        b = (size >> (8 * i)) & 0xff
+        if b:
+            op |= 0x10 << i
+            args += bytes([b])
+    return bytes([op]) + args
+
+def delta_insert_write(literal):
+    """Insert instructions: a length byte, then up to 127 bytes."""
+    ret = bytearray()
+    for i in range(0, len(literal), 127):
+        chunk = literal[i:i+127]
+        ret.append(len(chunk))
+        ret += chunk
+    return ret
+
+def delta_create(base, target):
+    """Build a delta that turns base into target."""
+    block = 16          # We look for matches 16 bytes at a time.
+    max_copy = 0x10000  # The most one copy instruction may cover.
+    
+    # Index the base: remember where each aligned block of 16 bytes is.
+    index = dict()
+    for i in range(0, len(base) - block + 1, block):
+        index.setdefault(base[i:i+block], list()).append(i)
+    
+    ret = bytearray(delta_size_write(len(base)) + delta_size_write(len(target)))
+    
+    literal = bytearray()   # Bytes with no match yet, waiting to be inserted.
+    pos = 0
+    while pos < len(target):
+        # Is there a block of base that starts like target does here? If so, how far does the match go?
+        best_off = 0
+        best_len = 0
+        for off in index.get(target[pos:pos+block], list())[:16]:
+            n = block
+            while (off + n < len(base) and pos + n < len(target) and base[off+n] == target[pos+n]):
+                n += 1
+            if n > best_len:
+                best_off, best_len = off, n
+        if best_len < block:
+            # No match: this byte will have to be inserted.
+            literal.append(target[pos])
+            pos += 1
+            continue
+        # The match may also reach backwards, over bytes we were about to insert.
+        while literal and best_off > 0 and base[best_off-1] == literal[-1]:
+            literal.pop()
+            best_off -= 1
+            best_len += 1
+            # Those bytes were before pos, so pos must not move for them.
+            pos -= 1
+        
+        ret += delta_insert_write(literal)
+        literal = bytearray()
+        
+        # Write the copy, in as many instructions as it takes.
+        start = best_off
+        remaining = best_len
+        while remaining:
+            n = min(remaining, max_copy)
+            ret += delta_copy_write(start, n)
+            start += n
+            remaining -= n
+        pos += best_len
+    
+    ret += delta_insert_write(literal)
+    return bytes(ret)
+
+def pack_header_write(kind, size):
+    """The header of a packed object: 3 bits of type, then the size, spread over as many bytes as needed."""
+    b = (kind << 4) | (size & 0x0f)
+    size >>= 4
+    ret = b''
+    while size:
+        ret += bytes([b | 0x80])
+        b = size & 0x7f
+        size >>= 7
+    return ret + bytes([b])
+
+def pack_distance_write(distance):
+    """Write the distance back to the base of an OFS_DELTA. This is the reverse of what pack_object_read does with it."""
+    ret = [distance & 0x7f]
+    distance >>= 7
+    while distance:
+        distance -= 1
+        ret.append(0x80 | (distance & 0x7f))
+        distance >>= 7
+    return bytes(reversed(ret))
+
+def pack_index_write(entries, pack_sha):
+    """Write a pack index (version 2). entries is a list of (sha, offset, crc32), one for each object of the pack."""
+    entries.sort()      # The Index is sorted by SHA.
+    ret = bytearray(b"\xfftOc" + (2).to_bytes(4, "big"))
+    
+    # Fanout: for each possible first byte of a SHA, how many objects have a SHA that starts with that byte or a smaller one.
+    counts = [0] * 256
+    for sha, offset, crc in entries:
+        counts[int(sha[:2], 16)] += 1
+    total = 0
+    for n in counts:
+        total += n
+        ret += total.to_bytes(4, "big")
+        
+    for sha, offset, crc in entries:
+        ret += bytes.fromhex(sha)
+    for sha, offset, crc in entries:
+        ret += crc.to_bytes(4, "big")
+    for sha, offset, crc in entries:
+        if offset >= 0x80000000:
+            raise Exception("This pack is too big for our index writer")
+        ret += offset.to_bytes(4, "big")
+    
+    ret += pack_sha
+    ret += hashlib.sha1(ret).digest()
+    return bytes(ret)
+
+def pack_write(repo, sha):
+    """Write the objects shas to a new pack, using deltas to save space. Return the path of the pack, and the number of deltas in it."""
+    window_size = 10        # Each object is compared to the 10 before it.
+    max_depth = 50          # A chain of deltas may be at most 50 long.
+    
+    # Load all the objects. We sort them by type, then biggest first.
+    objs = list()
+    for sha in shas:
+        fmt, data = object_read_raw(repo, sha)
+        match fmt:
+            case b'commit': kind = 1
+            case b'tree': kind = 2
+            case b'blob': kind = 3
+            case b'tag': kind = 4
+            case _: raise Exception(f"Unknown type {fmt} for object {sha}")
+        objs.append((kind, -len(data), sha, data))
+    objs.sort()
+    
+    pack = bytearray(b"PACK" + (2).to_bytes(4, "big") + len(objs).to_bytes(4, "big"))
+    entries = list()    # (sha, offset, crc32), for the index
+    window = list()     # recent objects of the same type: (data, depth, offset)
+    ndeltas = 0
+    last_kind = None
+    
+    for kind, _, sha, data in objs:
+        if kind != last_kind:
+            window = list()
+            last_kind = kind
+            
+        offset = len(pack)
+        
+        # Try each object of the window as a base, keep the smallest delta.
+        best = None
+        if len(data) >= 50:     # Not worth it for tiny objects.
+            for base, depth, base_offset in window:
+                if depth >= max_depth:
+                    continue
+                delta = delta_create(base, data)
+                if best == None or len(delta) < len(best[0]):
+                    best = (delta, depth, base_offset)
+        
+        # Only keep the delta if it's much smaller than the object.
+        if best and len(best[0]) < len(data) // 2:
+            delta, depth, base_offset = best
+            entry = (pack_header_write(6, len(delta)) + pack_distance_write(offset - base_offset) + zlib.compress(delta))
+            depth += 1
+            ndeltas += 1
+        else:
+            entry = pack_header_write(kind, len(data)) + zlib.compress(data)
+            depth = 0
+        
+        pack += entry
+        entries.append((sha, offset, zlib.crc32(entry)))
+        window.append((data, depth, offset))
+        window = window[-window_size:]
+    
+    # A pack ends with its own SHA-1, and is named after it.
+    pack += hashlib.sha1(pack).digest()
+    pack_sha = bytes(pack[-20:])
+    
+    packdir = repo_dir(repo, "objects", "pack", mkdir=True)
+    path = os.path.join(packdir, f"pack-{pack_sha.hex()}")
+    with open(path + ".pack", "wb") as f:
+        f.write(pack)
+    # The index comes last, so nobody sees an index without its pack.
+    with open(path + ".idx", "wb") as f:
+        f.write(pack_index_write(entries, pack_sha))
+    
+    return path + ".pack", ndeltas
+
+def objects_loose(repo):
+    """Return the SHA of every loose object of repo."""
+    ret = list()
+    objdir = repo_dir(repo, "objects")
+    for d in sorted(os.listdir(objdir)):
+        if len(d) == 2 and all(c in "0123456789abcdef" for c in d):
+            for f in sorted(os.listdir(os.path.join(objdir, d))):
+                ret.append(d + f)
+    return ret
+
+        
+    
