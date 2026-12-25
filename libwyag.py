@@ -82,7 +82,7 @@ argsp.add_argument("path", nargs="+", help="Files to add")
 
 # commit command
 argsp = argsubparsers.add_parser("commit", help="Record changes to the repository.")
-argsp.add_argument("-m", metavar="message", dest="message", help="Message to associate with this commit.")
+argsp.add_argument("-m", metavar="message", dest="message", help="Message to associate with this commit.", required=True)
 
 # repack commands
 argsp = argsubparsers.add_parser("repack", help="Pack loose objects into a packfile, with deltas.")
@@ -113,7 +113,7 @@ def cmd_hash_object(args):
 
 def cmd_log(args):
     repo = repo_find()
-    print("digrah wyaglog{")
+    print("digraph wyaglog{")
     print(" node[shape=rect]")
     log_graphviz(repo, object_find(repo, args.commit), set())
     print("}")
@@ -223,7 +223,7 @@ def cmd_commit(args):
             fd.write(commit + "\n")
     else: # Otherwise, we update HEAD itself.
         with open(repo_file(repo, "HEAD"), "w") as fd:
-            fd.write("\n")
+            fd.write(commit + "\n")
     
 def cmd_repack(args):
     repo = repo_find()
@@ -287,7 +287,7 @@ def main(argv=sys.argv[1:]):
             cmd_diff(args)
         case "merge-file":
             cmd_merge_file(args)
-        case "_":
+        case _:
             print("Bad command.")
             
 # Entities
@@ -303,6 +303,7 @@ class GitIndexEntry(object):
         self.ino = ino
         # The object type, either b1000 (regular), b1010(symlink), b1110 (gitlink)
         self.mode_type = mode_type
+        self.mode_perms = mode_perms
         # User ID of owner
         self.uid = uid
         # Group ID of owner
@@ -551,7 +552,7 @@ def tree_from_index(repo, index):
                 leaf_mode = f"{entry.mode_type:02o}{entry.mode_perms:04o}".encode("ascii")
                 leaf = GitTreeLeaf(mode = leaf_mode, path=os.path.basename(entry.name), sha=entry.sha)
             else: # Tree. We've stored it as a pair: (basename, SHA)
-                leaf = GitTreeLeaf(mode=b"040000", path=entry[0], sha=entry[1])
+                leaf = GitTreeLeaf(mode=b"40000", path=entry[0], sha=entry[1])
             
             tree.items.append(leaf)
 
@@ -576,9 +577,11 @@ def commit_create(repo, tree, parent, author, timestamp, message):
     message = message.strip() + "\n"
     # Format timezone
     offset = int(timestamp.astimezone().utcoffset().total_seconds())
+    sign = "+" if offset >= 0 else "-"
+    offset = abs(offset)
     hours = offset // 3600
-    minutes = {offset % 3600} // 60
-    tz = "{}{:02}{:02}".format("+" if offset > 0 else "-", hours, minutes)
+    minutes = (offset % 3600) // 60
+    tz = f"{sign}{hours:02}{minutes:02}"
     author = author + " " + str(int(timestamp.timestamp())) + " " + tz
     commit.kvlm[b"author"] = author.encode("utf8")
     commit.kvlm[b"committer"] = author.encode("utf8")
@@ -599,14 +602,14 @@ def index_read(repo):
         
     header = raw[:12]
     signature = header[:4]
-    assert signature == b"DRIC" # Stands for "DirCache"
+    assert signature == b"DIRC" # Stands for "DirCache"
     version = int.from_bytes(header[4:8], "big")
     assert version == 2, "wyag only supports index file version 2"
     count = int.from_bytes(header[8:12], "big")
     
     entries = list()
     
-    content = list()
+    content = raw[12:]
     idx = 0
     for i in range(0, count):
         # Read creation time, as a unix timestamp (seconds since 1970-01-01 00:00:00, the "epoch")
@@ -626,7 +629,7 @@ def index_read(repo):
         assert 0 == unused
         mode = int.from_bytes(content[idx+26: idx+28], "big")
         mode_type = mode >> 12
-        assert mode_type in [0b100, 0b1010, 0b1110]
+        assert mode_type in [0b1000, 0b1010, 0b1110]
         mode_perms = mode & 0b0000000111111111
         # user id
         uid = int.from_bytes(content[idx+28: idx+32], "big")
@@ -667,7 +670,7 @@ def index_read(repo):
         idx = 8 * ceil(idx / 8)
         
         # And we add this entry to our list.
-        entries.appen(GitIndexEntry(ctime=(ctime_s, ctime_ns), mtime=(mtime_s, mtime_ns), dev=dev, ino=ino, mode_type=mode_type, mode_perms=mode_perms, uid=uid, gid=gid, fsize=fsize, sha=sha, flag_assume_valid=flag_assume_valid, flag_stage=flag_stage, name=name))
+        entries.append(GitIndexEntry(ctime=(ctime_s, ctime_ns), mtime=(mtime_s, mtime_ns), dev=dev, ino=ino, mode_type=mode_type, mode_perms=mode_perms, uid=uid, gid=gid, fsize=fsize, sha=sha, flag_assume_valid=flag_assume_valid, flag_stage=flag_stage, name=name))
     return GitIndex(version=version, entries=entries)
      
 def object_read_raw(repo, sha):
@@ -794,7 +797,8 @@ def object_find(repo, name, fmt=None, follow=True):
         raise Exception(f"No such reference {name}.")
     
     if len(sha) > 1:
-        raise Exception(f"Ambiguous reference {name}: Candidates are: \n - {'\n - '.join(sha)}.")
+        candidates = "\n - ".join(sha)
+        raise Exception(f"Ambiguous reference {name}: Candidates are: \n - {candidates}.")
 
     sha = sha[0]
     
@@ -935,7 +939,7 @@ def tree_parse(raw):
 # Notice this isn't a comparision function, but a conversion function. Python's default sort doesn't accept a custom comparison function, like in most languaeges, but a `key` arguments that returns a new value, which is compared using the defualt rules. So we just return the leaf naem, with an extra / if it's a directory.
 
 def tree_leaf_sort(leaf):
-    if leaf.mode.startswith(b"4"):
+    if leaf.mode.lstrip(b"0").startswith(b"4"):
         return leaf.path + "/"
     else:
         return leaf.path
@@ -944,7 +948,7 @@ def tree_serialize(obj):
     obj.items.sort(key=tree_leaf_sort)
     ret = b''
     for i in obj.items:
-        ret += i.mode
+        ret += i.mode.lstrip(b"0")
         ret += b' '
         ret += i.path.encode("utf8")
         ret += b'\x00'
@@ -959,7 +963,7 @@ def ref_resolve(repo, ref):
     # Sometimes an indirect reference may be broken. This is normal in one specific case: we're looking for HEAD on a new repository with no commits. In that case, .git/HEAD points to "ref: refs/heads/main", but .git/refsf/heads/main doesn't exist yet (since there's no commit for it to refer to).
 
     if not os.path.isfile(path):
-        return None
+        return packed_refs_read(repo).get(ref)
     
     with open(path, 'r') as fp:
         data = fp.read()[:-1]
@@ -981,7 +985,13 @@ def ref_list(repo, path=None):
             ret[f] = ref_list(repo, can)
         else:
             ret[f] = ref_resolve(repo, can)
-            
+    if path == repo_dir(repo, "refs"):
+        for name, sha in packed_refs_read(repo).items():
+            parts = name.split("/")[1:]
+            d = ret
+            for p in parts[:-1]:
+                d = d.setdefault(p, dict())
+            d.setdefault(parts[-1], sha)
     return  ret
 
 def gitignore_parse1(raw):
@@ -1030,8 +1040,8 @@ def gitignore_read(repo):
     for entry in index.entries:
         if entry.name == ".gitignore" or entry.name.endswith("/.gitignore"):
             dir_name = os.path.dirname(entry.name)
-            contents = object_read(repo, entry.name)
-            lines = contents.blobdata("utf8").splitlines()
+            contents = object_read(repo, entry.sha)
+            lines = contents.blobdata.decode("utf8").splitlines()
             ret.scoped[dir_name] = gitignore_parse(lines)
     return ret
 
@@ -1050,7 +1060,7 @@ def tree_to_dict(repo, ref, prefix=""):
     tree = object_read(repo, tree_sha)
     
     for leaf in tree.items:
-        full_path = os.path.join(prefix, leaf.path)
+        full_path = prefix + "/" + leaf.path if prefix else leaf.path
         
         is_subtree = leaf.mode.startswith(b'04')
         
@@ -1061,8 +1071,9 @@ def tree_to_dict(repo, ref, prefix=""):
     return ret
     
 def index_write(repo, index):
+    index.entries.sort(key=lambda e: e.name.encode("utf8"))
     with open(repo_file(repo, "index"), "wb") as f:
-        f.write(b"DRIC")
+        f.write(b"DIRC")
         f.write(index.version.to_bytes(4, "big"))
         f.write(len(index.entries).to_bytes(4, "big"))
         
@@ -1072,8 +1083,8 @@ def index_write(repo, index):
             f.write(e.ctime[1].to_bytes(4, "big"))
             f.write(e.mtime[0].to_bytes(4, "big"))
             f.write(e.mtime[1].to_bytes(4, "big"))
-            f.write(e.dev.to_bytes(4, "big"))
-            f.write(e.ino.to_bytes(4, "big"))
+            f.write((e.dev & 0xFFFFFFFF).to_bytes(4, "big"))
+            f.write((e.ino & 0xFFFFFFFF).to_bytes(4, "big"))
             
             # Mode
             mode = (e.mode_type << 12) | e.mode_perms
@@ -1102,6 +1113,10 @@ def index_write(repo, index):
                 pad = 8 - (idx % 8)
                 f.write((0).to_bytes(pad, "big"))
                 idx += pad
+    with open(repo_file(repo, "index"), "rb") as f:
+        data = d.read()
+    with open(repo_file(repo, "index"), "ab") as f:
+        f.write(hashlib.sha1(data).digest())
 
 
 def rm(repo, paths, delete=True, skip_missing=False):
@@ -1125,7 +1140,7 @@ def rm(repo, paths, delete=True, skip_missing=False):
     
     # Now iterate over the list of entries, and remove those whose paths we find in abspaths. Preserve the others in kept_entries.
     for e in index.entries:
-        full_path = os.path.join(repo.worktree, e.name)
+        full_path = os.path.normpath(os.path.join(repo.worktree, e.name))
         
         if full_path in abspaths:
             remove.append(full_path)
@@ -1158,14 +1173,14 @@ def add(repo, paths, delete=True, skip_missing=False):
         abspath = os.path.abspath(path)
         if not (abspath.startswith(worktree) and os.path.isfile(abspath)):
             raise Exception(f"Not a file, or outside the worktree: {paths}")
-        relpath = os.path.relpath(abspath, repo.worktree)
+        relpath = os.path.relpath(abspath, repo.worktree).replace(os.sep, "/")
         clean_paths.add((abspath, relpath))
     
     # Find and read the index. It was modified by rm. (this isn't optimal, good enough for wyag!)
     # @FIXME; though: we could just move the index through commands instead of reading and writing it over again.
     index = index_read(repo)
     
-    for (abspath, relapth) in clean_paths:
+    for (abspath, relpath) in clean_paths:
         with open(abspath, "rb") as fd:
             sha = object_hash(fd, b"blob", repo)
             
@@ -1191,7 +1206,10 @@ def cmd_status_branch(repo):
         
 def cmd_status_head_index(repo, index):
     print("Changes to be committed:")
-    head = tree_to_dict(repo, "HEAD")
+    if ref_resolve(repo, "HEAD"):
+        head = tree_to_dict(repo, "HEAD")
+    else:
+        head = dict()
     for entry in index.entries:
         if entry.name in head:
             if head[entry.name] != entry.sha:
@@ -1217,7 +1235,7 @@ def cmd_status_index_worktree(repo, index):
             continue
         for f in files:
             full_path = os.path.join(root, f)
-            rel_path = os.path.relpath(full_path, repo.worktree)
+            rel_path = os.path.relpath(full_path, repo.worktree).replace(os.sep, "/")
             all_files.append(rel_path)
     
     for entry in index.entries:
@@ -1231,7 +1249,7 @@ def cmd_status_index_worktree(repo, index):
             mtime_ns = entry.mtime[0] * 10**9 + entry.mtime[1]
             if (stat.st_ctime_ns != ctime_ns) or (stat.st_mtime_ns != mtime_ns):
                 with open(full_path, "rb") as fd:
-                    new_sha = object_hash(fd, b"bobl", None)
+                    new_sha = object_hash(fd, b"blob", None)
                     same = entry.sha == new_sha
                     
                     if not same:
@@ -1285,7 +1303,8 @@ def check_ignore(rules, path):
         
 def log_graphviz(repo, sha, seen):
     if sha in seen:
-        return seen.add(sha)
+        return
+    seen.add(sha)
     commit = object_read(repo, sha)
     message = commit.kvlm[None].decode("utf8").strip()
     message = message.replace("\\", "\\\\")
@@ -1474,6 +1493,21 @@ def delta_apply(base, delta):
     if len(ret) != dst_size:
         raise Exception("Bad delta: the result has the wrong size")
     return bytes(ret)
+
+def packed_refs_read(repo):
+    """Read .git/packed-refs into a dict {refname: sha}."""
+    ret = dict()
+    path = repo_file(repo, "packed-refs")
+    if path and os.path.isfile(path):
+        with open(path, "r") as f:
+            for line in f:
+                line = line.strip()
+                # Skip comments, and ^ lines (the commit a tag points to)
+                if not lin or line[0] in "#^":
+                    continue
+                sha, name = line.split(" ", 1)
+                ret[name] = sha
+    return ret
 
 def pack_inflate(f, size):
     """Decompress the zlib stream that starts at the current position of f."""
@@ -1676,7 +1710,7 @@ def pack_index_write(entries, pack_sha):
     ret += hashlib.sha1(ret).digest()
     return bytes(ret)
 
-def pack_write(repo, sha):
+def pack_write(repo, shas):
     """Write the objects shas to a new pack, using deltas to save space. Return the path of the pack, and the number of deltas in it."""
     window_size = 10        # Each object is compared to the 10 before it.
     max_depth = 50          # A chain of deltas may be at most 50 long.

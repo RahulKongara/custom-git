@@ -97,9 +97,29 @@ Scoped rules are checked first, from the file's own folder up to the root. Withi
 ## Commands
 Nine of the 16 commands work fully or partly. Status comes from running each one on Linux against a scratch copy, in repositories made by `wyag` and by real Git, including repositories Git had packed. Results are as of 23 December 2026.
 
-| Command      | What it does                               | Status  |
-| ------------ | ------------------------------------------ | ------- |
-| `init [dir]` | Creates the `.git` folder, HEAD and config | `works` |
+| Command                           | What it does                                                             | Status         |
+| --------------------------------- | ------------------------------------------------------------------------ | -------------- |
+| `init [dir]`                      | Creates the `.git` folder, HEAD and config                               | `works`        |
+| `hash-object [-w] [-t type] file` | Prints a file's hash; `-w` also stores it                                | `works`        |
+| `cat-file type object`            | Prints an object's content, from a loose file or a pack                  | `works`        |
+| `log [commit]`                    | Prints history as a Grpahviz graph;                                      | `partly works` |
+| `show-ref`                        | Lists every ref with its hash                                            | `works`        |
+| `tag [-a] [name] [object]`        | Lists tags, or creates one; `-a` makes a tag object                      | `works`        |
+| `rev-parse [--wyag-type t] name`  | Turns a name into a hash                                                 | `works`        |
+| `ls-tree [-r] tree`               | Lists a tree's entries                                                   | `works`        |
+| `checkout commit dir`             | Writes a commit's files into an empty folder                             | `works`        |
+| `ls-files [--verbose]`            | Lists the index                                                          | `fails`        |
+| `check-ignore path...`            | Prints the paths that are ignored                                        | `fails`        |
+| `status`                          | Compares HEAD, index and working fles                                    | `fails`        |
+| `add path...`                     | Stages files                                                             | `fails`        |
+| `rm path...`                      | Unstages files and deletes them from disk (not on windows)               | `fails`        |
+| `commit -m message`               | Records the index as a commit                                            | `fails`        |
+| `repack [-d]`                     | Packs all loose objects into one packfile; `-d` deletes the loose copies | `fails`        |
+
+`ls-files` and `check-ignore` do run in a new repository that has no index yet.
+
+## Design choices and limits
+The code favors being easy to read over speed and full coverage.
 
 
 Bash command used to make the wyag file into an executable.
