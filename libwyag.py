@@ -1114,7 +1114,7 @@ def index_write(repo, index):
                 f.write((0).to_bytes(pad, "big"))
                 idx += pad
     with open(repo_file(repo, "index"), "rb") as f:
-        data = d.read()
+        data = f.read()
     with open(repo_file(repo, "index"), "ab") as f:
         f.write(hashlib.sha1(data).digest())
 
@@ -1503,7 +1503,7 @@ def packed_refs_read(repo):
             for line in f:
                 line = line.strip()
                 # Skip comments, and ^ lines (the commit a tag points to)
-                if not lin or line[0] in "#^":
+                if not line or line[0] in "#^":
                     continue
                 sha, name = line.split(" ", 1)
                 ret[name] = sha

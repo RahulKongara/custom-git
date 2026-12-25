@@ -108,13 +108,13 @@ Nine of the 16 commands work fully or partly. Status comes from running each one
 | `rev-parse [--wyag-type t] name`  | Turns a name into a hash                                                 | `works`        |
 | `ls-tree [-r] tree`               | Lists a tree's entries                                                   | `works`        |
 | `checkout commit dir`             | Writes a commit's files into an empty folder                             | `works`        |
-| `ls-files [--verbose]`            | Lists the index                                                          | `fails`        |
-| `check-ignore path...`            | Prints the paths that are ignored                                        | `fails`        |
-| `status`                          | Compares HEAD, index and working fles                                    | `fails`        |
-| `add path...`                     | Stages files                                                             | `fails`        |
-| `rm path...`                      | Unstages files and deletes them from disk (not on windows)               | `fails`        |
-| `commit -m message`               | Records the index as a commit                                            | `fails`        |
-| `repack [-d]`                     | Packs all loose objects into one packfile; `-d` deletes the loose copies | `fails`        |
+| `ls-files [--verbose]`            | Lists the index                                                          | `works`        |
+| `check-ignore path...`            | Prints the paths that are ignored                                        | `works`        |
+| `status`                          | Compares HEAD, index and working fles                                    | `works`        |
+| `add path...`                     | Stages files                                                             | `works`        |
+| `rm path...`                      | Unstages files and deletes them from disk (not on windows)               | `works`        |
+| `commit -m message`               | Records the index as a commit                                            | `works`        |
+| `repack [-d]`                     | Packs all loose objects into one packfile; `-d` deletes the loose copies | `works`        |
 
 `ls-files` and `check-ignore` do run in a new repository that has no index yet.
 
