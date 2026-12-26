@@ -116,17 +116,36 @@ Nine of the 16 commands work fully or partly. Status comes from running each one
 | `commit -m message`               | Records the index as a commit                                            | `works`        |
 | `repack [-d]`                     | Packs all loose objects into one packfile; `-d` deletes the loose copies | `works`        |
 
-`ls-files` and `check-ignore` do run in a new repository that has no index yet.
+The test covered a repository made by wyag init, one cleaned up by `git gc`, and a `git clone`. In each, files were added, committed, removed and tagged, then checked with `git fsck --full`, which found nothing wrong. The root tree from `wyag commit` matched `git write-tree`, and the packs from `wyag repack` passed `git verify-pack`.
 
-## Design choices and limits
-The code favors being easy to read over speed and full coverage.
+The walkthroughs below describe what the code does.
+### What `add` does
+1. Calls `rm()` with `delete=False`, which drops any old entries for these paths and leaves the files alone.
+2. Checks each path is a file inside the working tree.
+3. Hashes each file and stores it as a blob.
+4. Builds a `GitIndexEntry` from the hash and the file's `os.stat()` data.
+5. Writes the whole index back.
+### What `commit` does
+1. `tree_from_index()` groups the flat index entries by folder.
+2. It handles the longest paths first, so each subfolder's tree is written before its parent needs the hash. The last tree written is the root.
+3. `commit_create()` builds a commit with that tree, the current HEAD as parent, the author from the global Git config, and the message.
+4. The active branch file is overwritten with the new commit's hash. HEAD still points to the branch, so history moves forward.
+### How `status` compares
 
+| Section printed               | Comparison                                                    |
+| ----------------------------- | ------------------------------------------------------------- |
+| Changes to be committed       | HEAD's tree, flattened by `tree_to_dict()`, against the index |
+| Changes not staged for commit | The index against files on disk                               |
+| Untracked files               | Files on disk that are neither in the index nor ignored       |
 
-Bash command used to make the wyag file into an executable.
-[Run immediately after writing the wyag file]
-```bash
-chmod +x wyag
-```
+### What `repack` does
+1. `objects_loose()` lists every loose object.
+2. `pack_write()` loads them and sorts by type, then largest first, so similar objects sit near each other.
+3. For each object of 50 bytes or more, it tries the previous 10 objects of the same type as bases. Bases already at the end of a 50-long delta chain are skipped.
+4. The smallest delta is kept only if it is under half the object's size. It is written as an `OFS_DELTA`; otherwise the whole object is written.
+5. The pack ends with a SHA-1 of its contents and is named after it. The `.pack` is written before the `.idx`, so an index never points to a missing pack.
+6. With `-d`, the loose files are made writable (Windows refuses to delete read-only files), deleted, and their empty folders removed.
+`delta_create()` finds matches by indexing the base in aligned 16-byte blocks. At each position in the new object it looks up the next 16 bytes, then extends any match forwards and backwards. This is simpler than Git's search, which can start a match at any byte, so it finds fewer matches.
 
 # Modules
 
